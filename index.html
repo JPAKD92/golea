@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GOLEA · Demo (Kanban + Scorer)</title>
+  <meta name="description" content="GOLEA – Demo funcional con pipeline tipo CRM (kanban), tablero de puntos y ranking por jugador." />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            pitch: { 900: '#0b0b0b', 800:'#101010', 700:'#171717' },
+            goal:  { 500: '#16a34a', 400:'#22c55e' },
+            warn:  { 500: '#f59e0b' },
+            fail:  { 500: '#ef4444' }
+          },
+          boxShadow: { glow: '0 0 0 3px rgba(22,163,74,0.35)' }
+        }
+      }
+    }
+  </script>
+  <style>
+    .neo { box-shadow: 0 10px 25px rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.02); }
+    .drag-over { outline: 2px dashed rgba(255,255,255,.25); outline-offset: 0; }
+
+    /* --- Layout Kanban más legible --- */
+    #kanban { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .75rem; }
+    .col .dropzone { max-height: 65vh; overflow-y: auto; }
+    @media (max-width: 1024px){ .col .dropzone { max-height: 50vh; } }
+
+    /* Cabecera “sticky” en cada columna */
+    .col > div > div:first-child {
+      position: sticky; top: 0; z-index: 1;
+      background: rgba(16,16,16,.9); backdrop-filter: blur(2px);
+    }
+
+    /* Identidad visual por etapa (banda superior) */
+    .col[data-stage="nuevo"]     > div > div:first-child { border-top: 3px solid #a3e635; }
+    .col[data-stage="contacto"]  > div > div:first-child { border-top: 3px solid #22c55e; }
+    .col[data-stage="reunion"]   > div > div:first-child { border-top: 3px solid #2dd4bf; }
+    .col[data-stage="propuesta"] > div > div:first-child { border-top: 3px solid #60a5fa; }
+    .col[data-stage="ganado"]    > div > div:first-child { border-top: 3px solid #16a34a; }
+    .col[data-stage="perdido"]   > div > div:first-child { border-top: 3px solid #ef4444; }
+
+    /* Fondo suave en etapas finales para que destaquen */
+    .col[data-stage="ganado"]  .dropzone { background: rgba(22,163,74,.06); }
+    .col[data-stage="perdido"] .dropzone { background: rgba(239,68,68,.06); }
+
+    /* Tarjetas: evitar desbordes de texto y montos largos */
+    .card .amount { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+    .card .name   { word-break: break-word; }
+
+    /* --- TOASTS --- */
+    #toasts {
+      position: fixed; right: 16px; bottom: 16px;
+      display: flex; flex-direction: column; gap: 10px;
+      z-index: 1000;
+    }
+    .toast {
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 12px; border-radius: 12px;
+      background: rgba(23,23,23,.95); color: #fff;
+      border: 1px solid rgba(255,255,255,.12);
+      box-shadow: 0 10px 25px rgba(0,0,0,.35);
+      transform: translateY(10px); opacity: 0;
+      animation: toast-in .18s ease-out forwards;
+      font-size: 13px; line-height: 1.15;
+    }
+    .toast.success { border-color: rgba(34,197,94,.5); }
+    .toast.warn    { border-color: rgba(245,158,11,.55); }
+    .toast.error   { border-color: rgba(239,68,68,.5); }
+    .toast .emoji  { font-size: 18px }
+    @keyframes toast-in   { to { transform: translateY(0); opacity: 1; } }
+    @keyframes toast-out  { to { transform: translateY(8px); opacity: 0; } }
+  </style>
+</head>
+<body class="bg-pitch-900 text-white">
+  <!-- HEADER -->
+  <header class="sticky top-0 z-40 backdrop-blur bg-pitch-900/80 border-b border-white/10">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-full bg-goal-500 grid place-items-center font-black">G</div>
+        <div>
+          <div class="font-semibold">GOLEA · Demo</div>
+          <div class="text-[11px] text-white/60">Kanban + puntos + ranking (sin backend)</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 text-xs">
+        <button id="btnReset" class="px-3 py-1.5 rounded-lg border border-white/15 hover:border-white/30">Reiniciar datos</button>
+        <button id="btnSimular" class="px-3 py-1.5 rounded-lg bg-goal-500/90 hover:bg-goal-400">Modo simulación</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6 grid lg:grid-cols-12 gap-6">
+    <!-- ASIDE KPI -->
+    <aside class="lg:col-span-3 space-y-6">
+      <div class="rounded-2xl border border-white/10 neo p-5">
+        <h3 class="font-semibold mb-3">Marcador</h3>
+        <div class="grid grid-cols-3 gap-3 text-center">
+          <div class="rounded-xl bg-pitch-700/60 p-4">
+            <div class="text-xs text-white/60">Goles</div>
+            <div id="kpiGoles" class="text-2xl font-extrabold">0</div>
+          </div>
+          <div class="rounded-xl bg-pitch-700/60 p-4">
+            <div class="text-xs text-white/60">Asist.</div>
+            <div id="kpiAsist" class="text-2xl font-extrabold">0</div>
+          </div>
+          <div class="rounded-xl bg-pitch-700/60 p-4">
+            <div class="text-xs text-white/60">Ataj.</div>
+            <div id="kpiAtaj" class="text-2xl font-extrabold">0</div>
+          </div>
+        </div>
+        <div class="mt-5">
+          <div class="h-2 bg-white/10 rounded-full">
+            <div id="barProgreso" class="h-2 bg-goal-500 rounded-full w-0"></div>
+          </div>
+          <div class="text-[11px] mt-1 text-white/60">Progreso objetivo · <span id="txtProgreso">0%</span></div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 neo p-5">
+        <h3 class="font-semibold mb-3">Parámetros de juego</h3>
+        <div class="grid grid-cols-2 gap-3 text-sm">
+          <label class="flex items-center justify-between gap-2">Peso Gol
+            <input id="wGol" type="number" value="3" class="w-16 bg-pitch-700/60 border border-white/10 rounded px-2 py-1" />
+          </label>
+          <label class="flex items-center justify-between gap-2">Peso Asist.
+            <input id="wAsis" type="number" value="1" class="w-16 bg-pitch-700/60 border border-white/10 rounded px-2 py-1" />
+          </label>
+          <label class="flex items-center justify-between gap-2">Peso Ataj.
+            <input id="wAtaj" type="number" value="1" class="w-16 bg-pitch-700/60 border border-white/10 rounded px-2 py-1" />
+          </label>
+          <label class="flex items-center justify-between gap-2">En contra
+            <input id="wContra" type="number" value="-1" class="w-16 bg-pitch-700/60 border border-white/10 rounded px-2 py-1" />
+          </label>
+        </div>
+        <div class="mt-3 text-xs text-white/60 space-y-1">
+          <p><span class="text-white/80">Reglas:</span> mover una tarjeta entre columnas suma asistencia (+1). Pasar a <span class="text-goal-400">GANADO</span> suma 1 gol. Pasar a <span class="text-red-400">PERDIDO</span> suma 1 en contra. Volver de PERDIDO a Reunión/Propuesta suma atajada (+1).</p>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 neo p-5">
+        <h3 class="font-semibold mb-3">Alta rápida</h3>
+        <form id="quickForm" class="space-y-2 text-sm">
+          <input name="nombre" required placeholder="Contacto / Empresa" class="w-full bg-pitch-700/60 border border-white/10 rounded px-3 py-2" />
+          <div class="grid grid-cols-2 gap-2">
+            <input name="monto" required type="number" min="0" placeholder="Monto (AR$)" class="bg-pitch-700/60 border border-white/10 rounded px-3 py-2" />
+            <select name="owner" class="bg-pitch-700/60 border border-white/10 rounded px-3 py-2">
+              <option>A. Núñez</option>
+              <option>B. Díaz</option>
+              <option>C. Gómez</option>
+              <option>D. Romero</option>
+              <option>E. Silva</option>
+            </select>
+          </div>
+          <button class="w-full px-4 py-2 rounded-xl bg-goal-500 hover:bg-goal-400 transition">Agregar al pipeline</button>
+        </form>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 neo p-5">
+        <h3 class="font-semibold mb-3">Actividad</h3>
+        <div id="activity" class="space-y-2 text-xs max-h-64 overflow-auto pr-2"></div>
+      </div>
+    </aside>
+
+    <!-- KANBAN + RANKING -->
+    <section class="lg:col-span-9 space-y-6">
+      <div class="rounded-2xl border border-white/10 neo p-5">
+        <div class="flex items-center justify-between gap-3">
+          <h3 class="font-semibold">Pipeline comercial</h3>
+          <div class="text-xs text-white/60">Arrastrá tarjetas entre columnas</div>
+        </div>
+        <div id="kanban" class="mt-4"></div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 neo p-5">
+        <div class="flex items-center justify-between">
+          <h3 class="font-semibold">Ranking de Jugadores</h3>
+          <span class="text-xs text-white/60">Puntaje ponderado</span>
+        </div>
+        <div class="mt-4 overflow-x-auto">
+          <table class="min-w-full text-sm">
+            <thead class="text-white/60">
+              <tr class="text-left border-b border-white/10">
+                <th class="py-2 pr-4">#</th>
+                <th class="py-2 pr-4">Jugador</th>
+                <th class="py-2 pr-4">Goles</th>
+                <th class="py-2 pr-4">Asist.</th>
+                <th class="py-2 pr-4">Ataj.</th>
+                <th class="py-2 pr-4">En contra</th>
+                <th class="py-2 pr-4">Puntaje</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyRanking"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TEMPLATES -->
+  <template id="tplCard">
+    <div class="card rounded-xl border border-white/10 bg-pitch-800 neo p-3 cursor-grab active:cursor-grabbing" draggable="true">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-semibold name"></div>
+          <div class="text-xs text-white/60 owner"></div>
+        </div>
+        <div class="text-sm font-semibold amount text-right"></div>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-white/70">
+        <button class="btn-assign px-2 py-0.5 rounded border border-white/10 hover:border-white/30">Asignar</button>
+        <button class="btn-win px-2 py-0.5 rounded bg-goal-500/20 hover:bg-goal-500/30">Ganado</button>
+        <button class="btn-lose px-2 py-0.5 rounded bg-fail-500/20 hover:bg-fail-500/30">Perdido</button>
+      </div>
+    </div>
+  </template>
+
+  <!-- Toast container -->
+  <div id="toasts" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    // ----- Modelo -----
+    const STAGES = [
+      { id:'nuevo',     title:'Nuevo' },
+      { id:'contacto',  title:'Contactado' },
+      { id:'reunion',   title:'Reunión' },
+      { id:'propuesta', title:'Propuesta' },
+      { id:'ganado',    title:'GANADO' },
+      { id:'perdido',   title:'PERDIDO' },
+    ]
+
+    const PLAYERS = [ 'A. Núñez','B. Díaz','C. Gómez','D. Romero','E. Silva' ]
+
+    // Config simulación
+    const TICK_MS = 1200
+    const INFLOW_PROB = 0.25 // 25% de los ticks ingresa un lead nuevo
+
+    const state = {
+      objetivo: 30, // goles-equivalentes
+      pesos: { gol:3, asis:1, ataj:1, contra:-1 },
+      players: Object.fromEntries(PLAYERS.map(n=>[n,{goles:0,asist:0,ataj:0,contra:0}])),
+      deals: [],
+      sim: { timer:null }
+    }
+
+    const rndInt = (min,max)=> Math.floor(Math.random()*(max-min+1))+min
+
+    function seedDeals(){
+      const names = ['Acme Parts','Roxel','Indumaq','ServiCar','Mecánica Norte','Autotec','TorqueMax','Parabrisas LP','RectiSur','Motores Bernal','Oilin','Cranekit','Valvex']
+      const seeded = []
+
+      // Ponderación de etapas iniciales (más nuevos/contactados)
+      const STAGE_POOL = ['nuevo','nuevo','nuevo','contacto','contacto','reunion','propuesta']
+
+      for(let i=0;i<22;i++){
+        const owner = PLAYERS[rndInt(0,PLAYERS.length-1)]
+        const stage = STAGE_POOL[rndInt(0, STAGE_POOL.length-1)]
+        seeded.push({
+          id: crypto.randomUUID(),
+          name: names[rndInt(0,names.length-1)] + ' #' + rndInt(10,99),
+          amount: rndInt(150000, 1800000),
+          owner, stage
+        })
+      }
+      // algunos ganados y perdidos (para que el tablero empiece con “vida”)
+      PLAYERS.forEach((p,i)=>{
+        seeded.push({ id: crypto.randomUUID(), name:`Cuenta ${i+1}`, amount: 400000+i*50000, owner:p, stage:'ganado' })
+        state.players[p].goles += 1
+      })
+      seeded.push({ id: crypto.randomUUID(), name:`Cuenta X`, amount: 250000, owner:'C. Gómez', stage:'perdido' })
+      state.players['C. Gómez'].contra += 1
+      return seeded
+    }
+
+    function addRandomLead(){
+      const owner = PLAYERS[rndInt(0,PLAYERS.length-1)]
+      const deal = {
+        id: crypto.randomUUID(),
+        name: 'Lead ' + rndInt(100,999),
+        amount: rndInt(120000, 1400000),
+        owner,
+        stage: 'nuevo'
+      }
+      state.deals.push(deal)
+      logActivity(`➕ ${owner} cargó ${deal.name}`)
+      showToast(`${owner} cargó: ${deal.name}`, 'warn', 1600);
+    }
+
+    // ----- Persistencia simple -----
+    const LS_KEY = 'golea_demo_v3'
+    function save(){ localStorage.setItem(LS_KEY, JSON.stringify(state)) }
+    function load(){
+      const raw = localStorage.getItem(LS_KEY)
+      if(!raw) return false
+      try { Object.assign(state, JSON.parse(raw)); return true } catch(e){ return false }
+    }
+
+    // ----- Puntos / marcador -----
+    function scoreOf(player){
+      const p = state.players[player]
+      const {gol,asis,ataj,contra} = state.pesos
+      return p.goles*gol + p.asist*asis + p.ataj*ataj + p.contra*contra
+    }
+    function recomputeKPIs(){
+      const totalGoles = PLAYERS.reduce((a,n)=> a+state.players[n].goles, 0)
+      const propuestas = state.deals.filter(d=> d.stage==='propuesta').length
+      const equivalentes = totalGoles + Math.round(propuestas*0.2)
+      const pct = Math.max(0, Math.min(100, Math.round(equivalentes/state.objetivo*100)))
+      document.getElementById('kpiGoles').textContent = totalGoles
+      document.getElementById('kpiAsist').textContent = PLAYERS.reduce((a,n)=> a+state.players[n].asist, 0)
+      document.getElementById('kpiAtaj').textContent  = PLAYERS.reduce((a,n)=> a+state.players[n].ataj, 0)
+      document.getElementById('barProgreso').style.width = pct+'%'
+      document.getElementById('txtProgreso').textContent = pct+'%'
+    }
+
+    function renderRanking(){
+      const rows = PLAYERS.map((n)=>({ name:n, ...state.players[n], pts: scoreOf(n) }))
+        .sort((a,b)=> b.pts-a.pts)
+      const tbody = document.getElementById('tbodyRanking')
+      tbody.innerHTML = ''
+      rows.forEach((r,idx)=>{
+        const tr = document.createElement('tr')
+        tr.className = 'border-b border-white/10 hover:bg-white/5'
+        tr.innerHTML = `
+          <td class="py-2 pr-4 text-white/60">${idx+1}</td>
+          <td class="py-2 pr-4 font-medium">${r.name}</td>
+          <td class="py-2 pr-4">${r.goles}</td>
+          <td class="py-2 pr-4">${r.asist}</td>
+          <td class="py-2 pr-4">${r.ataj}</td>
+          <td class="py-2 pr-4">${r.contra}</td>
+          <td class="py-2 pr-4 font-semibold text-goal-400">${r.pts}</td>
+        `
+        tbody.appendChild(tr)
+      })
+    }
+
+    // --- TOASTS ---
+    function showToast(msg, kind='success', ms=2200){
+      const wrap = document.getElementById('toasts');
+      const el = document.createElement('div');
+      el.className = `toast ${kind}`;
+      el.innerHTML = `<span class="emoji">${
+        kind==='success' ? '⚽' : kind==='error' ? '❌' : '🧤'
+      }</span><span>${msg}</span>`;
+      wrap.appendChild(el);
+
+      const bye = () => {
+        el.style.animation = 'toast-out .18s ease-in forwards';
+        setTimeout(()=> el.remove(), 180);
+      };
+      const t = setTimeout(bye, ms);
+      el.addEventListener('click', ()=>{ clearTimeout(t); bye(); });
+    }
+
+    // ----- Kanban -----
+    function columnTemplate(stage){
+      return `
+        <div class="col" data-stage="${stage.id}">
+          <div class="rounded-xl bg-pitch-800/60 border border-white/10">
+            <div class="px-3 py-2 border-b border-white/10 flex items-center justify-between">
+              <div class="text-sm font-semibold">${stage.title}</div>
+              <div class="text-[10px] text-white/60 count">0</div>
+            </div>
+            <div class="p-2 space-y-2 min-h-32 dropzone"></div>
+          </div>
+        </div>`
+    }
+
+    function buildKanban(){
+      const wrap = document.getElementById('kanban')
+      wrap.innerHTML = STAGES.map(columnTemplate).join('')
+      // bind dropzones
+      wrap.querySelectorAll('.dropzone').forEach(zone=>{
+        zone.addEventListener('dragover', (e)=>{ e.preventDefault(); zone.classList.add('drag-over') })
+        zone.addEventListener('dragleave', ()=> zone.classList.remove('drag-over'))
+        zone.addEventListener('drop', (e)=>{
+          e.preventDefault(); zone.classList.remove('drag-over')
+          const id = e.dataTransfer.getData('text/plain')
+          const card = document.querySelector(`[data-id="${id}"]`)
+          if(card){ zone.appendChild(card); changeStage(id, zone.closest('.col').dataset.stage, 'drag') }
+        })
+      })
+    }
+
+    function cardEl(deal){
+      const tpl = document.getElementById('tplCard').content.cloneNode(true)
+      const el = tpl.querySelector('.card')
+      el.dataset.id = deal.id
+      el.querySelector('.name').textContent   = deal.name
+      el.querySelector('.owner').textContent  = deal.owner
+      el.querySelector('.amount').textContent = new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',maximumFractionDigits:0}).format(deal.amount)
+      el.addEventListener('dragstart', (e)=>{ e.dataTransfer.setData('text/plain', deal.id) })
+      el.querySelector('.btn-assign').addEventListener('click', ()=> assignDeal(deal.id))
+      el.querySelector('.btn-win').addEventListener('click',   ()=> moveTo(deal.id,'ganado'))
+      el.querySelector('.btn-lose').addEventListener('click',  ()=> moveTo(deal.id,'perdido'))
+      return el
+    }
+
+    function renderKanban(){
+      STAGES.forEach(st=>{
+        const col = document.querySelector(`.col[data-stage="${st.id}"] .dropzone`)
+        col.innerHTML = ''
+        state.deals.filter(d=> d.stage===st.id).forEach(d=> col.appendChild(cardEl(d)))
+        const c = document.querySelector(`.col[data-stage="${st.id}"] .count`)
+        c.textContent = `${state.deals.filter(d=> d.stage===st.id).length}`
+      })
+    }
+
+    // ----- Reglas de puntos -----
+    function logActivity(txt){
+      const c = document.getElementById('activity')
+      const p = document.createElement('div')
+      p.textContent = txt
+      c.prepend(p)
+    }
+
+    function applyMovePoints(deal, from, to, mode='manual'){
+      const p = state.players[deal.owner]
+      if(!p) return
+      if(to==='ganado' && from!=='ganado') {
+        p.goles += 1;
+        logActivity(`⚽ ${deal.owner} convirtió con ${deal.name}`);
+        showToast(`${deal.owner} convirtió: ${deal.name}`, 'success');
+      }
+      else if(to==='perdido' && from!=='perdido'){
+        p.contra += 1;
+        logActivity(`❌ ${deal.owner} perdió ${deal.name}`);
+        showToast(`${deal.owner} perdió: ${deal.name}`, 'error');
+      }
+      else if(to!==from) {
+        p.asist += 1;
+        logActivity(`🛈 ${deal.owner} avanzó ${deal.name} → ${to}`);
+        showToast(`${deal.owner} avanzó → ${to}`, 'warn', 1600);
+      }
+      if(from==='perdido' && (to==='propuesta' || to==='reunion')) {
+        p.ataj += 1;
+        logActivity(`🧤 ${deal.owner} rescató ${deal.name}`);
+        showToast(`${deal.owner} rescató: ${deal.name}`, 'warn');
+      }
+    }
+
+    function changeStage(id, newStage, origin='drag'){
+      const d = state.deals.find(x=> x.id===id); if(!d) return
+      const prev = d.stage
+      if(prev===newStage) return
+      d.stage = newStage
+      applyMovePoints(d, prev, newStage, origin)
+      save(); renderAll()
+    }
+    function moveTo(id, stage){ changeStage(id, stage, 'button') }
+
+    function assignDeal(id){
+      const d = state.deals.find(x=> x.id===id); if(!d) return
+      const next = prompt('Asignar a (jugador exacto):\n' + PLAYERS.join(' | '), d.owner)
+      if(!next || !PLAYERS.includes(next)) return
+      d.owner = next
+      logActivity(`👤 ${next} tomó ${d.name}`)
+      showToast(`${next} tomó: ${d.name}`, 'warn', 1600);
+      save(); renderAll()
+    }
+
+    // ----- UI: alta rápida, sliders, etc. -----
+    function bindControls(){
+      document.getElementById('wGol').addEventListener('change', e=>{ state.pesos.gol = Number(e.target.value||0); save(); renderAll() })
+      document.getElementById('wAsis').addEventListener('change', e=>{ state.pesos.asis= Number(e.target.value||0); save(); renderAll() })
+      document.getElementById('wAtaj').addEventListener('change', e=>{ state.pesos.ataj= Number(e.target.value||0); save(); renderAll() })
+      document.getElementById('wContra').addEventListener('change', e=>{ state.pesos.contra=Number(e.target.value||0); save(); renderAll() })
+
+      document.getElementById('quickForm').addEventListener('submit', (e)=>{
+        e.preventDefault()
+        const fd = new FormData(e.target)
+        const stage = Math.random() < 0.3 ? 'contacto' : 'nuevo' // 30% entra como contactado
+        const deal = {
+          id: crypto.randomUUID(),
+          name: fd.get('nombre')?.toString().trim() || 'Sin nombre',
+          amount: Number(fd.get('monto'))||0,
+          owner: fd.get('owner'),
+          stage
+        }
+        state.deals.push(deal)
+        logActivity(`➕ ${deal.owner} cargó ${deal.name}`)
+        showToast(`${deal.owner} cargó: ${deal.name}`, 'warn', 1600);
+        e.target.reset()
+        save(); renderAll()
+      })
+
+      document.getElementById('btnReset').addEventListener('click', ()=>{
+        if(!confirm('¿Reiniciar al estado inicial?')) return
+        localStorage.removeItem(LS_KEY)
+        location.reload()
+      })
+
+      document.getElementById('btnSimular').addEventListener('click', toggleSim)
+    }
+
+    // ----- Simulador (sesgos nuevos + inflow constante) -----
+    function toggleSim(){
+      if(state.sim.timer){
+        clearInterval(state.sim.timer); state.sim.timer=null
+        document.getElementById('btnSimular').textContent = 'Modo simulación'
+        return
+      }
+      document.getElementById('btnSimular').textContent = 'Pausar simulación'
+      state.sim.timer = setInterval(()=>{
+        if(state.deals.length){
+          const d = state.deals[rndInt(0, state.deals.length-1)]
+          const idx = STAGES.findIndex(s=> s.id===d.stage)
+          const r = Math.random()
+          let target = d.stage
+          if(r < 0.45 && idx < STAGES.length-1)      target = STAGES[idx+1].id       // avanza 45%
+          else if(r < 0.80 && idx > 0)               target = STAGES[idx-1].id       // retrocede 35%
+          else if(r < 0.90)                          target = 'ganado'               // 10%
+          else                                       target = 'perdido'              // 10%
+          changeStage(d.id, target, 'sim')
+        }
+        // Inflow de nuevos
+        if(Math.random() < INFLOW_PROB){
+          addRandomLead()
+          save(); renderAll()
+        }
+      }, TICK_MS)
+    }
+
+    // ----- Render ciclo -----
+    function renderAll(){
+      renderKanban()
+      recomputeKPIs()
+      renderRanking()
+    }
+
+    // ----- Boot -----
+    document.addEventListener('DOMContentLoaded', ()=>{
+      if(!load()){
+        state.deals = seedDeals()
+        save()
+      }
+      buildKanban()
+      bindControls()
+      renderAll()
+    })
+  </script>
+</body>
+</html>
